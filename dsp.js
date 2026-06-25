@@ -291,17 +291,23 @@ function searchTemplate(searchSpec, templateSpec, hopSize, sampleRate, threshold
     
     // Find local peaks in the correlation timeline above the threshold
     const peaks = [];
+    let best = { time: 0, val: -Infinity };
     for (let i = 1; i < detections.length - 1; i++) {
         const prev = detections[i - 1].val;
         const curr = detections[i].val;
         const next = detections[i + 1].val;
-        
+
+        // Track the single best local maximum regardless of threshold
+        if (curr > prev && curr > next && curr > best.val) {
+            best = { time: detections[i].time, val: curr };
+        }
+
         if (curr > threshold && curr > prev && curr > next) {
             peaks.push({ time: detections[i].time, val: curr });
         }
     }
-    
-    return peaks;
+
+    return { peaks, best };
 }
 
 /**

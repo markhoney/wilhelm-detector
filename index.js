@@ -23,7 +23,8 @@ Usage:
 
 Options:
   -i, --input <pattern>     Input file path or glob pattern (e.g. "*.mp4"). Can be specified multiple times.
-  -t, --threshold <value>   Detection confidence threshold, between 0.0 and 1.0 (default: 0.65).
+  -t, --threshold <percent> Detection confidence threshold as a percentage 0-100 (default: 65).
+  --take <number>           Which Wilhelm Scream take to use for matching, 1-6 (default: 4).
   -f, --format <format>     Output format: "text", "json", or "csv" (default: "text").
   -d, --templates <path>    Directory where templates are cached (default: ./templates inside package).
   -s, --split               Extract video/audio snippets for each detection.
@@ -34,8 +35,8 @@ Options:
 
 Examples:
   node index.js -i "movies/*.mp4"
-  node index.js scene1.mp4 scene2.mp4 --threshold 0.75 --format json
-  node index.js -i movie.mkv --split --split-dir ./reviews
+  node index.js scene1.mp4 scene2.mp4 --threshold 75 --format json
+  node index.js -i movie.mkv --take 5 --split --split-dir ./reviews
 `);
 }
 
@@ -119,30 +120,24 @@ async function ensureTemplates(templatesDir) {
     }
 }
 
-// Load and pre-process templates
-function loadTemplates(templatesDir) {
-    const templates = [];
-    for (let t = 1; t <= 6; t++) {
-        const filename = `Wilhelm_${t}.wav`;
-        const filePath = path.join(templatesDir, filename);
-        const buffer = fs.readFileSync(filePath);
-        const wav = dsp.parseWav(buffer);
-        const mono = dsp.makeMono(wav.pcm, wav.numChannels);
-        const resampled = dsp.resample(mono, wav.sampleRate, SAMPLE_RATE);
-        const spec = dsp.computeSpectrogram(resampled, SAMPLE_RATE, FFT_SIZE, HOP_SIZE);
-        templates.push({
-            name: `Take ${t}`,
-            spectrogram: spec
-        });
-    }
-    return templates;
+// Load and pre-process a single template take
+function loadTemplates(templatesDir, takeNumber) {
+    const filename = `Wilhelm_${takeNumber}.wav`;
+    const filePath = path.join(templatesDir, filename);
+    const buffer = fs.readFileSync(filePath);
+    const wav = dsp.parseWav(buffer);
+    const mono = dsp.makeMono(wav.pcm, wav.numChannels);
+    const resampled = dsp.resample(mono, wav.sampleRate, SAMPLE_RATE);
+    const spec = dsp.computeSpectrogram(resampled, SAMPLE_RATE, FFT_SIZE, HOP_SIZE);
+    return [{ name: `Take ${takeNumber}`, spectrogram: spec }];
 }
 
 // Main execution block
 async function main() {
     const args = process.argv.slice(2);
     let inputPatterns = [];
-    let threshold = 0.65;
+    let threshold = 0.65;  // stored internally as 0-1
+    let takeNumber = 4;    // default to the classic Take 4
     let format = 'text';
     let templatesDir = path.join(__dirname, 'templates');
     let split = false;
@@ -159,9 +154,16 @@ async function main() {
         } else if (arg === '-i' || arg === '--input') {
             inputPatterns.push(args[++i]);
         } else if (arg === '-t' || arg === '--threshold') {
-            threshold = parseFloat(args[++i]);
-            if (isNaN(threshold) || threshold < 0 || threshold > 1) {
-                console.error('Error: Threshold must be a number between 0.0 and 1.0.');
+            const pct = parseFloat(args[++i]);
+            if (isNaN(pct) || pct < 0 || pct > 100) {
+                console.error('Error: Threshold must be a percentage between 0 and 100.');
+                process.exit(1);
+            }
+            threshold = pct / 100;
+        } else if (arg === '--take') {
+            takeNumber = parseInt(args[++i], 10);
+            if (isNaN(takeNumber) || takeNumber < 1 || takeNumber > 6) {
+                console.error('Error: --take must be a number between 1 and 6.');
                 process.exit(1);
             }
         } else if (arg === '-f' || arg === '--format') {
@@ -202,7 +204,8 @@ async function main() {
     // Load templates
     let templates;
     try {
-        templates = loadTemplates(templatesDir);
+        templates = loadTemplates(templatesDir, takeNumber);
+        console.error(`Using Wilhelm Scream Take ${takeNumber} as reference (threshold: ${(threshold * 100).toFixed(0)}%).`);
     } catch (err) {
         console.error(`Error: Failed to load template audio: ${err.message}`);
         process.exit(1);
@@ -250,8 +253,9 @@ async function main() {
             
             // 3. Search against each template
             const fileDetections = [];
+            let closestMiss = { time: 0, val: -Infinity, take: null };
             for (const template of templates) {
-                const peaks = dsp.searchTemplate(searchSpec, template.spectrogram, HOP_SIZE, SAMPLE_RATE, threshold);
+                const { peaks, best } = dsp.searchTemplate(searchSpec, template.spectrogram, HOP_SIZE, SAMPLE_RATE, threshold);
                 for (const peak of peaks) {
                     fileDetections.push({
                         file,
@@ -260,6 +264,10 @@ async function main() {
                         take: template.name,
                         confidence: peak.val
                     });
+                }
+                // Track the overall best correlation across all templates
+                if (best.val > closestMiss.val) {
+                    closestMiss = { time: best.time, val: best.val, take: template.name };
                 }
             }
             
@@ -299,6 +307,13 @@ async function main() {
                 console.log(`File: ${file}`);
                 if (cleanDetections.length === 0) {
                     console.log('  No Wilhelm Screams detected.');
+                    // Print the closest miss so the user can tune the threshold
+                    if (closestMiss.take !== null && closestMiss.val > -Infinity) {
+                        const missTimestamp = formatTimestamp(closestMiss.time);
+                        const missScore = (closestMiss.val * 100).toFixed(1);
+                        console.log(`  Closest miss: ${missTimestamp}  score ${missScore}%  (${closestMiss.take})`);
+                        console.log(`  (Set --threshold below ${closestMiss.val.toFixed(3)} to include this hit)`);
+                    }
                 } else {
                     for (const det of cleanDetections) {
                         console.log(`  - ${det.timestamp}: ${det.take} (${(det.confidence * 100).toFixed(1)}% Match)`);
