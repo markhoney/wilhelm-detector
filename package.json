@@ -1,0 +1,24 @@
+{
+  "name": "wilhelm-detector",
+  "version": "1.0.0",
+  "description": "CLI tool to batch detect the Wilhelm Scream in video and audio files",
+  "main": "index.js",
+  "bin": {
+    "wilhelm-detect": "./index.js"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": [
+    "wilhelm",
+    "scream",
+    "detector",
+    "dsp",
+    "ffmpeg",
+    "cross-correlation"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
